@@ -2154,6 +2154,110 @@ mod tests {
         }
     }
 
+
+    /// GTX 1650 native mesh rendering benchmark.
+    #[test]
+    #[cfg(windows)]
+    #[ignore = "manual GPU performance benchmark"]
+    fn gtx1650_native_mesh_benchmark() {
+        use super::host::{Draw, Host, Root};
+        use std::time::Instant;
+        use windows::Win32::Graphics::Direct3D12::
+            D3D12_SHADER_VISIBILITY_MESH;
+
+        let host = Host::new(false)
+            .expect("hardware D3D12 device required");
+
+        let adapter = host.adapter_name()
+            .expect("adapter name required");
+
+        assert!(
+            adapter.contains("GTX 1650"),
+            "unexpected adapter: {adapter}"
+        );
+
+        eprintln!("BENCHMARK: GTX1650 native mesh V1");
+        eprintln!("ADAPTER: {adapter}");
+
+        lower::TEST_MESH_AS_COMPUTE.set(Some(false));
+        let ms = triangle_mesh(TRIANGLE).unwrap();
+        lower::TEST_MESH_AS_COMPUTE.set(None);
+
+        assert!(ms.mesh_compute.is_none());
+
+        let ps = constant_color();
+
+        let root = host
+            .root_signature_for(&[
+                (&ms, D3D12_SHADER_VISIBILITY_MESH)
+            ])
+            .unwrap();
+
+        let pso = host
+            .mesh_pipeline_with(&root, &ms.dxil, &ps)
+            .expect("native mesh pipeline");
+
+        eprintln!(
+            "groups,median_ms,p95_ms,min_ms,max_ms"
+        );
+
+        for groups in [1u32, 64, 256, 1024, 4096] {
+            let draw = Draw {
+                roots: vec![
+                    (0, Root::Constants(vec![0]))
+                ],
+                textures: &[],
+                samplers: &[],
+                vertices: &[],
+                stride: 0,
+                size: (16, 16),
+                mesh_groups: groups,
+            };
+
+            // Warm-up.
+            for _ in 0..3 {
+                host.draw(&root, &pso, &draw).unwrap();
+            }
+
+            let mut timings = Vec::new();
+
+            for _ in 0..20 {
+                let start = Instant::now();
+
+                let pixels = host
+                    .draw(&root, &pso, &draw)
+                    .expect("mesh dispatch failed");
+
+                let ms = start.elapsed()
+                    .as_secs_f64() * 1000.0;
+
+                assert_eq!(pixels.len(), 256);
+
+                assert!(
+                    pixels.iter().all(
+                        |p| *p == [1.0, 0.5, 0.25, 1.0]
+                    ),
+                    "incorrect output at {groups} groups"
+                );
+
+                timings.push(ms);
+            }
+
+            timings.sort_by(|a, b| a.total_cmp(b));
+
+            let median = (timings[9] + timings[10]) / 2.0;
+
+            eprintln!(
+                "{groups},{median:.4},{:.4},{:.4},{:.4}",
+                timings[18],
+                timings[0],
+                timings[19]
+            );
+        }
+
+        eprintln!("BENCHMARK COMPLETE: all outputs correct");
+    }
+
     /// A pixel shader interpolating at sample positions (PERSP_SAMPLE
     /// barycentrics, `SPI_PS_INPUT_ADDR` bit 0) runs at sample frequency:
     /// DXC's PSV0 says so in PSInfo.SampleFrequency (runtime info byte 1)

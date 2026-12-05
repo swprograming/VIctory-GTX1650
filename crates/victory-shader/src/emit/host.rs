@@ -1022,12 +1022,65 @@ impl Host {
                     }]),
                 );
             }
+            let timing = if std::env::var_os(
+                "VICTORY_BENCH_GPU_TIMING"
+            ).is_some() {
+                let mut query: Option<ID3D12QueryHeap> = None;
+
+                dev.CreateQueryHeap(
+                    &D3D12_QUERY_HEAP_DESC {
+                        Type: D3D12_QUERY_HEAP_TYPE_TIMESTAMP,
+                        Count: 2,
+                        NodeMask: 0,
+                    },
+                    &mut query,
+                ).map_err(err)?;
+
+                let query = query.ok_or_else(
+                    || "no timestamp query heap".to_string()
+                )?;
+
+                let back = make(
+                    D3D12_HEAP_TYPE_READBACK,
+                    &buf_desc(16),
+                    D3D12_RESOURCE_STATE_COPY_DEST,
+                    None,
+                )?;
+
+                list.EndQuery(
+                    &query,
+                    D3D12_QUERY_TYPE_TIMESTAMP,
+                    0,
+                );
+
+                Some((query, back))
+            } else {
+                None
+            };
+
             if d.mesh_groups > 0 {
                 let list6: ID3D12GraphicsCommandList6 = list.cast().map_err(err)?;
                 list6.DispatchMesh(d.mesh_groups, 1, 1);
             } else {
                 list.DrawInstanced(3, 1, 0, 0);
             }
+            if let Some((query, back)) = &timing {
+                list.EndQuery(
+                    query,
+                    D3D12_QUERY_TYPE_TIMESTAMP,
+                    1,
+                );
+
+                list.ResolveQueryData(
+                    query,
+                    D3D12_QUERY_TYPE_TIMESTAMP,
+                    0,
+                    2,
+                    back,
+                    0,
+                );
+            }
+
             list.ResourceBarrier(&[transition(
                 &target,
                 D3D12_RESOURCE_STATE_RENDER_TARGET,
@@ -1081,6 +1134,40 @@ impl Host {
                 return Err(format!("device removed: {}", err(e)));
             }
             let mut p = std::ptr::null_mut();
+            if let Some((_, back)) = &timing {
+                let mut stamp_ptr = std::ptr::null_mut();
+
+                back.Map(
+                    0, None, Some(&mut stamp_ptr)
+                ).map_err(err)?;
+
+                let start = std::ptr::read_unaligned(
+                    stamp_ptr.cast::<u64>()
+                );
+
+                let end = std::ptr::read_unaligned(
+                    stamp_ptr.cast::<u64>().add(1)
+                );
+
+                back.Unmap(0, None);
+
+                let frequency =
+                    queue.GetTimestampFrequency().map_err(err)?;
+
+                if frequency == 0 || end < start {
+                    return Err("invalid GPU timestamps".into());
+                }
+
+                let gpu_ms = (end - start) as f64
+                    * 1000.0 / frequency as f64;
+
+                eprintln!(
+                    "GTX1650_GPU_MS,{},{:.6}",
+                    d.mesh_groups,
+                    gpu_ms
+                );
+            }
+
             readback.Map(0, None, Some(&mut p)).map_err(err)?;
             let mut out = Vec::with_capacity((w * h) as usize);
             for y in 0..h as usize {
