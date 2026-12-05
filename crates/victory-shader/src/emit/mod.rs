@@ -2155,6 +2155,129 @@ mod tests {
     }
 
 
+
+    #[test]
+    #[cfg(windows)]
+    #[ignore = "manual native versus emulated mesh benchmark"]
+    fn gtx1650_mesh_comparison() {
+        use super::host::{Draw, Host, Root};
+        use windows::Win32::Graphics::Direct3D12::*;
+
+        assert!(
+            std::env::var_os("VICTORY_BENCH_GPU_TIMING").is_some()
+        );
+
+        let host = Host::new(false).unwrap();
+
+        let adapter = host.adapter_name().unwrap();
+        assert!(adapter.contains("GTX 1650"));
+
+        let ps = constant_color();
+
+        // Native translation.
+        lower::TEST_MESH_AS_COMPUTE.set(Some(false));
+        let native = triangle_mesh(TRIANGLE).unwrap();
+
+        // Emulated translation of the same program.
+        lower::TEST_MESH_AS_COMPUTE.set(Some(true));
+        let cs = triangle_mesh(TRIANGLE).unwrap();
+        lower::TEST_MESH_AS_COMPUTE.set(None);
+
+        let meta = cs.mesh_compute.clone().unwrap();
+
+        assert_eq!(cs.root_uavs, vec![SLOT_MESH_OUT]);
+        assert!(cs.root_srvs.is_empty());
+        assert!(cs.root_cbvs.is_empty());
+
+        let native_root = host.root_signature_for(&[
+            (&native, D3D12_SHADER_VISIBILITY_MESH)
+        ]).unwrap();
+
+        let native_pso = host.mesh_pipeline_with(
+            &native_root, &native.dxil, &ps
+        ).unwrap();
+
+        let (cs_root, cs_pso) =
+            host.compute_pipeline(&cs).unwrap();
+
+        let vs = super::HostShader {
+            stage: crate::HwStage::Vs,
+            dxil: mesh_vs(&meta, Some(&ps)).unwrap(),
+            user_data: vec![],
+            samplers: vec![],
+            static_samplers: vec![],
+            root_cbvs: vec![],
+            root_srvs: vec![SLOT_MESH_OUT],
+            root_uavs: vec![],
+            root_indexed_views: vec![],
+            mesh_compute: None,
+        };
+
+        let vs_root = host.root_signature_for(&[
+            (&vs, D3D12_SHADER_VISIBILITY_VERTEX)
+        ]).unwrap();
+
+        let vs_pso = host.pipeline_with(
+            &vs_root, &vs.dxil, &ps
+        ).unwrap();
+
+        eprintln!("ADAPTER: {adapter}");
+
+        for groups in [1u32, 64, 256, 1024] {
+            let draw = Draw {
+                roots: vec![
+                    (0, Root::Constants(vec![0]))
+                ],
+                textures: &[],
+                samplers: &[],
+                vertices: &[],
+                stride: 0,
+                size: (16, 16),
+                mesh_groups: groups,
+            };
+
+            for iteration in 0..13 {
+                eprintln!(
+                    "PAIR,{groups},{iteration},native"
+                );
+
+                let a = host.draw(
+                    &native_root, &native_pso, &draw
+                ).unwrap();
+
+                eprintln!(
+                    "PAIR,{groups},{iteration},emulated"
+                );
+
+                let b = host.draw_with_emulation(
+                    &vs_root,
+                    &vs_pso,
+                    &draw,
+                    Some((
+                        &cs_root,
+                        &cs_pso,
+                        meta.group_dwords(),
+                        meta.max_primitives,
+                        cs.user_data_dwords().max(1),
+                    )),
+                ).unwrap();
+
+                assert_eq!(a.len(), 256);
+
+                assert!(a.iter().all(
+                    |p| *p == [1.0, 0.5, 0.25, 1.0]
+                ));
+
+                assert_eq!(
+                    a, b,
+                    "output mismatch at {groups} groups"
+                );
+            }
+
+            eprintln!("COMPARISON PASSED: {groups} groups");
+        }
+    }
+
     /// GTX 1650 native mesh rendering benchmark.
     #[test]
     #[cfg(windows)]
