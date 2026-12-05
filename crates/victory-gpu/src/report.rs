@@ -156,6 +156,60 @@ pub fn lines() -> Vec<String> {
             }
         }
 
+        if std::env::var_os("VICTORY_ALLOC_PROBE")
+            .is_some_and(|v| v == "1")
+        {
+            out.push("GPU BUFFER ALLOCATION PROBE".into());
+            out.push(
+                "payload_bytes,padding_bytes,estimated_bytes,driver_bytes,alignment_bytes".into()
+            );
+
+            for payload in [
+                4096u64,
+                16384,
+                65536,
+                65537,
+                262144,
+                1048576,
+                1048577,
+                4194304,
+                16777216,
+                67108864,
+                268435456,
+            ] {
+                for pad in [0u64, 65536] {
+                    let width = payload + pad;
+
+                    let buffer = D3D12_RESOURCE_DESC {
+                        Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
+                        Width: width,
+                        Height: 1,
+                        DepthOrArraySize: 1,
+                        MipLevels: 1,
+                        SampleDesc: windows::Win32::Graphics::Dxgi::Common::DXGI_SAMPLE_DESC {
+                            Count: 1,
+                            Quality: 0,
+                        },
+                        Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+                        Flags: D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+                        ..Default::default()
+                    };
+
+                    let info = device.GetResourceAllocationInfo(
+                        0, &[buffer]
+                    );
+
+                    let estimated = width.next_multiple_of(65536);
+
+                    out.push(format!(
+                        "{payload},{pad},{estimated},{},{}",
+                        info.SizeInBytes,
+                        info.Alignment
+                    ));
+                }
+            }
+        }
+
         // A root signature with directly indexed heaps, as every translated shader has.
         let desc = D3D12_VERSIONED_ROOT_SIGNATURE_DESC {
             Version: D3D_ROOT_SIGNATURE_VERSION_1_1,
