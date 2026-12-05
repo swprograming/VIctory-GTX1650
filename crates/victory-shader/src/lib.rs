@@ -26,7 +26,7 @@ pub mod structure;
 /// translated before is kept across the rebuild. `victory shaders`
 /// translates again what an earlier build of the translator cached and says
 /// how many came out different: if any did, the bump was due.
-pub const TRANSLATOR_VERSION: u32 = 2;
+pub const TRANSLATOR_VERSION: u32 = 3;
 
 pub use dxbc::{Container, FourCC, Part};
 pub use dxil::{DxilProgram, ShaderKind, XboxExtras};
@@ -55,4 +55,3 @@ pub static D3D12SDKVersion: u32 = 614;
 #[cfg(all(test, windows, target_env = "msvc"))]
 #[unsafe(no_mangle)]
 pub static mut D3D12SDKPath: *const i8 = c".\\D3D12\\".as_ptr();
-
