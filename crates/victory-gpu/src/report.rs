@@ -210,6 +210,159 @@ pub fn lines() -> Vec<String> {
             }
         }
 
+        if std::env::var_os("VICTORY_LIVE_ALLOC_PROBE")
+            .is_some_and(|v| v == "1")
+        {
+            use windows::Win32::Graphics::Dxgi::{
+                IDXGIAdapter3,
+                DXGI_QUERY_VIDEO_MEMORY_INFO,
+                DXGI_MEMORY_SEGMENT_GROUP_LOCAL,
+            };
+
+            let probe = (|| -> windows::core::Result<()> {
+                let factory = CreateDXGIFactory2::<IDXGIFactory4>(
+                    DXGI_CREATE_FACTORY_FLAGS(0)
+                )?;
+
+                let adapter = factory
+                    .EnumAdapterByLuid::<IDXGIAdapter1>(
+                        device.GetAdapterLuid()
+                    )?
+                    .cast::<IDXGIAdapter3>()?;
+
+                let sample = || -> windows::core::Result<
+                    DXGI_QUERY_VIDEO_MEMORY_INFO
+                > {
+                    let mut info =
+                        DXGI_QUERY_VIDEO_MEMORY_INFO::default();
+
+                    adapter.QueryVideoMemoryInfo(
+                        0,
+                        DXGI_MEMORY_SEGMENT_GROUP_LOCAL,
+                        &mut info,
+                    )?;
+
+                    Ok(info)
+                };
+
+                let baseline = sample()?;
+
+                out.push("LIVE VRAM ALLOCATION PROBE".into());
+
+                out.push(format!(
+                    "baseline_bytes={},budget_bytes={}",
+                    baseline.CurrentUsage,
+                    baseline.Budget
+                ));
+
+                let desc = D3D12_RESOURCE_DESC {
+                    Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
+                    Width: (64u64 << 20) + (64u64 << 10),
+                    Height: 1,
+                    DepthOrArraySize: 1,
+                    MipLevels: 1,
+                    SampleDesc: windows::Win32::Graphics::Dxgi::Common::DXGI_SAMPLE_DESC {
+                        Count: 1,
+                        Quality: 0,
+                    },
+                    Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+                    Flags: D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+                    ..Default::default()
+                };
+
+                let heap = D3D12_HEAP_PROPERTIES {
+                    Type: D3D12_HEAP_TYPE_DEFAULT,
+                    ..Default::default()
+                };
+
+                let required = device.GetResourceAllocationInfo(
+                    0, &[desc]
+                ).SizeInBytes;
+
+                if required == u64::MAX {
+                    out.push("Invalid allocation size".into());
+                    return Ok(());
+                }
+
+                let mut buffers: Vec<ID3D12Resource> = Vec::new();
+
+                out.push(
+                    "step,allocated_bytes,usage_bytes,delta_bytes,budget_bytes".into()
+                );
+
+                for step in 1..=8u64 {
+                    let current = sample()?;
+
+                    let ceiling = (current.Budget / 4 * 3)
+                        .min(current.Budget.saturating_sub(1 << 30));
+
+                    if current.CurrentUsage
+                        .saturating_add(required) > ceiling
+                    {
+                        out.push("Stopped: VRAM headroom limit".into());
+                        break;
+                    }
+
+                    let mut buffer: Option<ID3D12Resource> = None;
+
+                    device.CreateCommittedResource(
+                        &heap,
+                        D3D12_HEAP_FLAG_NONE,
+                        &desc,
+                        D3D12_RESOURCE_STATE_COMMON,
+                        None,
+                        &mut buffer,
+                    )?;
+
+                    let Some(buffer) = buffer else {
+                        break;
+                    };
+
+                    buffers.push(buffer);
+
+                    std::thread::sleep(
+                        std::time::Duration::from_millis(100)
+                    );
+
+                    let current = sample()?;
+
+                    let delta = i128::from(current.CurrentUsage)
+                        - i128::from(baseline.CurrentUsage);
+
+                    out.push(format!(
+                        "{step},{},{},{delta},{}",
+                        required * buffers.len() as u64,
+                        current.CurrentUsage,
+                        current.Budget
+                    ));
+                }
+
+                out.push(format!(
+                    "created_buffers={}", buffers.len()
+                ));
+
+                drop(buffers);
+
+                std::thread::sleep(
+                    std::time::Duration::from_millis(500)
+                );
+
+                let released = sample()?;
+
+                out.push(format!(
+                    "released_usage_bytes={}",
+                    released.CurrentUsage
+                ));
+
+                Ok(())
+            })();
+
+            match probe {
+                Ok(()) => out.push("LIVE PROBE COMPLETE".into()),
+                Err(e) => out.push(format!("LIVE PROBE ERROR: {e}")),
+            }
+        }
+
         // A root signature with directly indexed heaps, as every translated shader has.
         let desc = D3D12_VERSIONED_ROOT_SIGNATURE_DESC {
             Version: D3D_ROOT_SIGNATURE_VERSION_1_1,
