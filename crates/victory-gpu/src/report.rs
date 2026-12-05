@@ -102,6 +102,60 @@ pub fn lines() -> Vec<String> {
             "mesh shaders: {}",
             if mesh { "yes" } else { "no (mesh programs run as compute programs and a draw)" }
         ));
+        out.push(format!(
+            "native barycentrics: {}",
+            if crate::host::barycentrics_support(&device) {
+                "yes"
+            } else {
+                "no"
+            }
+        ));
+
+        out.push(format!(
+            "mesh shader execution path: {}",
+            if std::env::var("VICTORY_MESH_AS_COMPUTE")
+                .map_or(!mesh, |v| v == "1") {
+                "compute emulation"
+            } else {
+                "native"
+            }
+        ));
+
+        if let Ok(factory) = CreateDXGIFactory2::<IDXGIFactory4>(
+            DXGI_CREATE_FACTORY_FLAGS(0)
+        ) && let Ok(adapter) =
+            factory.EnumAdapterByLuid::<IDXGIAdapter1>(
+                device.GetAdapterLuid()
+            )
+        {
+            use windows::Win32::Graphics::Dxgi::{
+                IDXGIAdapter3,
+                DXGI_QUERY_VIDEO_MEMORY_INFO,
+                DXGI_MEMORY_SEGMENT_GROUP_LOCAL,
+                DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL,
+            };
+
+            if let Ok(adapter) = adapter.cast::<IDXGIAdapter3>() {
+                for (label, segment) in [
+                    ("local VRAM", DXGI_MEMORY_SEGMENT_GROUP_LOCAL),
+                    ("shared memory", DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL),
+                ] {
+                    let mut info = DXGI_QUERY_VIDEO_MEMORY_INFO::default();
+
+                    if adapter.QueryVideoMemoryInfo(
+                        0, segment, &mut info
+                    ).is_ok() {
+                        out.push(format!(
+                            "{} budget: {} MiB; usage: {} MiB",
+                            label,
+                            info.Budget >> 20,
+                            info.CurrentUsage >> 20
+                        ));
+                    }
+                }
+            }
+        }
+
         // A root signature with directly indexed heaps, as every translated shader has.
         let desc = D3D12_VERSIONED_ROOT_SIGNATURE_DESC {
             Version: D3D_ROOT_SIGNATURE_VERSION_1_1,
