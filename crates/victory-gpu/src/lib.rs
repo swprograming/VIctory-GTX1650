@@ -142,3 +142,13 @@ pub use watch::{
     title_memory_remapping, title_memory_splitting, title_memory_unmapping, title_memory_written,
     writing as kernel_will_write,
 };
+
+// Application-local Agility SDK for Windows GPU unit tests.
+#[cfg(all(test, windows, target_env = "msvc"))]
+#[unsafe(no_mangle)]
+pub static D3D12SDKVersion: u32 = 614;
+
+#[cfg(all(test, windows, target_env = "msvc"))]
+#[unsafe(no_mangle)]
+pub static mut D3D12SDKPath: *const i8 =
+    c".\\D3D12\\".as_ptr();
