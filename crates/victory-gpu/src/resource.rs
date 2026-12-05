@@ -1834,6 +1834,50 @@ fn texture_floor_bytes(vram_budget: Option<u64>) -> u64 {
     }
 }
 
+
+/// Admission ceiling for speculative texture copies.
+/// Unknown budgets retain the existing allocation policy.
+#[cfg(any(windows, test))]
+fn gtx1650_vram_guard(memory: Option<[u64; 4]>) -> bool {
+    match memory {
+        Some([budget, used, ..]) => {
+            budget != 0
+                && u128::from(used) * 100
+                    < u128::from(budget) * 90
+        }
+        None => true,
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn gtx1650_vram_guard_respects_budget() {
+    const MIB: u64 = 1 << 20;
+
+    assert!(gtx1650_vram_guard(Some([
+        3344 * MIB, 2300 * MIB, 0, 0
+    ])));
+
+    assert!(gtx1650_vram_guard(Some([
+        3344 * MIB, 3009 * MIB, 0, 0
+    ])));
+
+    assert!(!gtx1650_vram_guard(Some([
+        3344 * MIB, 3010 * MIB, 0, 0
+    ])));
+
+    // Windows reduces the application's VRAM budget.
+    assert!(!gtx1650_vram_guard(Some([
+        2800 * MIB, 2600 * MIB, 0, 0
+    ])));
+
+    assert!(!gtx1650_vram_guard(Some([
+        0, 0, 0, 0
+    ])));
+
+    assert!(gtx1650_vram_guard(None));
+}
+
 /// Whether more host copies of textures the title fills may be made for
 /// shaders that pick textures by index (`draw.rs` `heap_textures`): always
 /// up to [`texture_floor_bytes`] bytes of them, beyond that while the card's
@@ -1843,6 +1887,37 @@ fn texture_floor_bytes(vram_budget: Option<u64>) -> u64 {
 /// which ended runs 20 and 24.
 #[cfg(windows)]
 pub(crate) fn room(memory: Option<[u64; 4]>) -> bool {
+    static GUARD: std::sync::OnceLock<bool> =
+        std::sync::OnceLock::new();
+
+    let enabled = *GUARD.get_or_init(|| {
+        std::env::var_os("VICTORY_VRAM_GUARD")
+            .is_some_and(|v| v == "1")
+    });
+
+    if enabled && !gtx1650_vram_guard(memory) {
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        static REFUSED: AtomicU64 = AtomicU64::new(0);
+
+        let count = REFUSED.fetch_add(
+            1, Ordering::Relaxed
+        ) + 1;
+
+        if (count <= 5 || count.is_multiple_of(128))
+            && let Some([budget, used, ..]) = memory
+        {
+            tracing::info!(
+                "VRAM_GUARD: used={} MiB, budget={} MiB, refusals={}",
+                used >> 20,
+                budget >> 20,
+                count
+            );
+        }
+
+        return false;
+    }
+
     use std::sync::atomic::Ordering::Relaxed;
     const WITHOUT_BUDGET: u64 = 4 << 30;
     static LIMIT: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();

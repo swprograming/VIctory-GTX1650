@@ -1,10 +1,11 @@
-﻿# VIctory-GTX1650 - Experimental low-memory profile V1
+# VIctory-GTX1650 - Experimental low-memory profile V1
 # Target: GTX 1650 4GB, Ryzen 5 4600H, 24GB RAM
 
 param(
     [string]$Exe,
     [string[]]$Shaders = @(),
     [switch]$ShowProfile,
+    [switch]$VramGuard,
     [switch]$Safe,
     [switch]$Hud,
     [switch]$Kbm,
@@ -24,6 +25,7 @@ $profile1650 = @{
     VICTORY_TEXTURE_ROOM_PERCENT = '70'
     VICTORY_TEXTURE_STAGE_MB = '32'
     VICTORY_TEXTURE_STAGE_MS = '6'
+    VICTORY_VRAM_GUARD = $(if ($VramGuard) {'1'} else {'0'})
     VICTORY_RESIDENCY = '1'
     VICTORY_RESIDENCY_LIMITED = '1'
     VICTORY_THIN_THREADS = '4'

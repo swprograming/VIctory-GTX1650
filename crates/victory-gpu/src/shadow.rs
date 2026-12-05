@@ -396,6 +396,57 @@ fn card_all() -> bool {
     *ON.get_or_init(|| std::env::var_os("VICTORY_CARD_ALL").is_some_and(|v| v == "1"))
 }
 
+
+/// Estimate the padded committed-buffer allocation.
+/// Preserve the old payload-only estimate when disabled.
+fn card_budget_request(
+    size: u64,
+    pad: u64,
+    padded: bool,
+) -> Option<u64> {
+    if !padded {
+        return Some(size);
+    }
+
+    const ALIGN: u64 = 64 << 10;
+
+    size.checked_add(pad)?
+        .checked_add(ALIGN - 1)
+        .map(|bytes| bytes & !(ALIGN - 1))
+}
+
+#[cfg(test)]
+#[test]
+fn card_budget_request_accounts_for_padding() {
+    const KIB: u64 = 1 << 10;
+    const MIB: u64 = 1 << 20;
+
+    assert_eq!(
+        card_budget_request(MIB, 64 * KIB, false),
+        Some(MIB)
+    );
+
+    assert_eq!(
+        card_budget_request(MIB, 64 * KIB, true),
+        Some(MIB + 64 * KIB)
+    );
+
+    assert_eq!(
+        card_budget_request(MIB + 1, 64 * KIB, true),
+        Some(MIB + 128 * KIB)
+    );
+
+    assert_eq!(
+        card_budget_request(MIB, 0, true),
+        Some(MIB)
+    );
+
+    assert_eq!(
+        card_budget_request(u64::MAX, 1, true),
+        None
+    );
+}
+
 /// [`card_for`] in the card's own memory.
 fn card_room_for(size: u64) -> Option<ID3D12Resource> {
     if !cards() {
@@ -417,9 +468,31 @@ fn card_room_for(size: u64) -> Option<ID3D12Resource> {
     // shrinks by the copies' bytes, at most `card_limits`' second number.
     // (With `card_room_kept_on` the texture queue kept this copy's room
     // free, and the copy may go up to the queue's own line.)
+    // With room past the end that nothing writes: a shader that reads past
+    // a buffer (through a root view, which has no bounds) found the next
+    // allocation's bytes in the PC's memory, and an unmapped address on the
+    // card once every buffer had its own copy there: the driver logged MMU
+    // faults in shaders and the device went, four runs in nineteen
+    // (victory-merged 8528c08, 2026-11-25). `VICTORY_CARD_PAD_KB` (64; 0: none).
+    static PAD: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    let pad = *PAD.get_or_init(|| {
+        std::env::var("VICTORY_CARD_PAD_KB").ok().and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or(64) << 10
+    });
+
+    static PAD_AWARE: std::sync::OnceLock<bool> =
+        std::sync::OnceLock::new();
+
+    let padded = *PAD_AWARE.get_or_init(|| {
+        std::env::var_os("VICTORY_VRAM_GUARD")
+            .is_some_and(|v| v == "1")
+    });
+
+    let budget_request =
+        card_budget_request(size, pad, padded)?;
+
     let hundredths = if card_room_kept_on() { 97 } else { 80 };
     if let Some([budget, used, ..]) = host.video_memory()
-        && used + size > budget / 100 * hundredths
+        && used.saturating_add(budget_request) > budget / 100 * hundredths
     {
         // Said, with the numbers it was decided by: run 193 made 31 copies
         // of 95 and no line named the others. The first 64, then every
@@ -447,16 +520,6 @@ fn card_room_for(size: u64) -> Option<ID3D12Resource> {
         CARD_BYTES[0].fetch_sub(size, Ordering::Relaxed);
         return None;
     }
-    // With room past the end that nothing writes: a shader that reads past
-    // a buffer (through a root view, which has no bounds) found the next
-    // allocation's bytes in the PC's memory, and an unmapped address on the
-    // card once every buffer had its own copy there: the driver logged MMU
-    // faults in shaders and the device went, four runs in nineteen
-    // (victory-merged 8528c08, 2026-11-25). `VICTORY_CARD_PAD_KB` (64; 0: none).
-    static PAD: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
-    let pad = *PAD.get_or_init(|| {
-        std::env::var("VICTORY_CARD_PAD_KB").ok().and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or(64) << 10
-    });
     let buffer = host.uav_buffer(size + pad);
     if buffer.is_none() {
         CARD_BYTES[0].fetch_sub(size, Ordering::Relaxed);
