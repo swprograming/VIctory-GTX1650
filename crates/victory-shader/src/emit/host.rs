@@ -786,6 +786,22 @@ impl Host {
         pso: &ID3D12PipelineState,
         d: &Draw,
     ) -> Result<Vec<[f32; 4]>, String> {
+        self.draw_with_emulation(root, pso, d, None)
+    }
+
+    pub fn draw_with_emulation(
+        &self,
+        root: &ID3D12RootSignature,
+        pso: &ID3D12PipelineState,
+        d: &Draw,
+        emulated: Option<(
+            &ID3D12RootSignature,
+            &ID3D12PipelineState,
+            u32,
+            u32,
+            u32,
+        )>,
+    ) -> Result<Vec<[f32; 4]>, String> {
         let dev = &self.device;
         let (w, h) = d.size;
         // SAFETY: D3D12 calls with descriptions that outlive them; resources
@@ -1022,6 +1038,26 @@ impl Host {
                     }]),
                 );
             }
+            let scratch = if let Some(
+                (_, _, group_dwords, _, _)
+            ) = emulated {
+                let bytes = u64::from(d.mesh_groups)
+                    * u64::from(group_dwords) * 4;
+
+                let mut desc = buf_desc(bytes);
+                desc.Flags =
+                    D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+
+                Some(make(
+                    D3D12_HEAP_TYPE_DEFAULT,
+                    &desc,
+                    D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                    None,
+                )?)
+            } else {
+                None
+            };
+
             let timing = if std::env::var_os(
                 "VICTORY_BENCH_GPU_TIMING"
             ).is_some() {
@@ -1058,7 +1094,52 @@ impl Host {
                 None
             };
 
-            if d.mesh_groups > 0 {
+            if let Some((
+                cs_root,
+                cs_pso,
+                _,
+                max_primitives,
+                constant_count,
+            )) = emulated {
+                let scratch = scratch.as_ref()
+                    .ok_or("missing mesh scratch buffer")?;
+
+                let address = scratch.GetGPUVirtualAddress();
+
+                list.SetPipelineState(cs_pso);
+                list.SetComputeRootSignature(cs_root);
+
+                let constants = vec![0u32; constant_count as usize];
+
+                list.SetComputeRoot32BitConstants(
+                    0,
+                    constant_count,
+                    constants.as_ptr().cast(),
+                    0,
+                );
+
+                list.SetComputeRootUnorderedAccessView(
+                    1, address
+                );
+
+                list.Dispatch(d.mesh_groups, 1, 1);
+
+                list.ResourceBarrier(&[transition(
+                    scratch,
+                    D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                    D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+                )]);
+
+                list.SetPipelineState(pso);
+                list.SetGraphicsRootShaderResourceView(
+                    1, address
+                );
+
+                list.DrawInstanced(
+                    d.mesh_groups * max_primitives * 3,
+                    1, 0, 0,
+                );
+            } else if d.mesh_groups > 0 {
                 let list6: ID3D12GraphicsCommandList6 = list.cast().map_err(err)?;
                 list6.DispatchMesh(d.mesh_groups, 1, 1);
             } else {
