@@ -46,3 +46,13 @@ pub enum ShaderError {
     #[error("GFX10 code at {offset:#x}: {what} is not supported")]
     Unsupported { offset: usize, what: &'static str },
 }
+
+// Enable the application-local Agility SDK for Windows unit tests.
+#[cfg(all(test, windows, target_env = "msvc"))]
+#[unsafe(no_mangle)]
+pub static D3D12SDKVersion: u32 = 614;
+
+#[cfg(all(test, windows, target_env = "msvc"))]
+#[unsafe(no_mangle)]
+pub static mut D3D12SDKPath: *const i8 = c".\\D3D12\\".as_ptr();
+
